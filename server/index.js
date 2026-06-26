@@ -76,6 +76,20 @@ function emitRoomState(room) {
   io.to(room.code).emit("room-state", serializeRoom(room));
 }
 
+function relayWebRtcSignal(socket, eventName, payload) {
+  const roomCode = socket.data.roomCode;
+  const room = roomCode ? getRoom(roomCode) : null;
+
+  if (!room || !room.players.includes(socket.id)) {
+    return;
+  }
+
+  socket.to(room.code).emit(eventName, {
+    from: socket.id,
+    ...payload,
+  });
+}
+
 function createRoom(roomCode, socket) {
   const normalizedCode = normalizeRoomCode(roomCode);
   const room = {
@@ -393,6 +407,18 @@ io.on("connection", (socket) => {
   socket.on("leave-room", (callback) => {
     leaveCurrentRoom(socket);
     callback?.({ ok: true });
+  });
+
+  socket.on("webrtc-offer", (description) => {
+    relayWebRtcSignal(socket, "webrtc-offer", { description });
+  });
+
+  socket.on("webrtc-answer", (description) => {
+    relayWebRtcSignal(socket, "webrtc-answer", { description });
+  });
+
+  socket.on("webrtc-ice-candidate", (candidate) => {
+    relayWebRtcSignal(socket, "webrtc-ice-candidate", { candidate });
   });
 
   socket.on("disconnect", () => {

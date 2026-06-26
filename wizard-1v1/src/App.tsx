@@ -42,6 +42,16 @@ type SpellStatus = {
   detail: string
 }
 
+type WebRtcDescriptionPayload = {
+  description: RTCSessionDescriptionInit
+}
+
+type WebRtcCandidatePayload = {
+  candidate: RTCIceCandidateInit
+}
+
+type VideoPanelKind = 'local' | 'remote'
+
 const serverUrl = import.meta.env.VITE_SOCKET_URL ?? 'http://localhost:3001'
 const maxShieldBlocks = 3
 const startingHp = 100
@@ -53,7 +63,25 @@ function App() {
   const [roomState, setRoomState] = useState<RoomState | null>(null)
   const [statusMessage, setStatusMessage] = useState('Connecting to server...')
   const [recentEvents, setRecentEvents] = useState<SpellEvent[]>([])
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null)
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null)
+  const [cameraSettled, setCameraSettled] = useState(false)
+  const [cameraStatus, setCameraStatus] = useState('Camera starting...')
+  const [videoStatus, setVideoStatus] = useState('Join a room for video.')
   const socketRef = useRef<Socket | null>(null)
+  const localVideoRef = useRef<HTMLVideoElement | null>(null)
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null)
+  const localStreamRef = useRef<MediaStream | null>(null)
+  const remoteStreamRef = useRef<MediaStream | null>(null)
+  const peerConnectionRef = useRef<RTCPeerConnection | null>(null)
+  const peerRoomRef = useRef<string | null>(null)
+  const peerOpponentRef = useRef<string | null>(null)
+  const offerStartedRef = useRef(false)
+  const roomStateRef = useRef<RoomState | null>(null)
+  const playerIdRef = useRef('')
+  const cameraSettledRef = useRef(false)
+  const pendingOfferRef = useRef<RTCSessionDescriptionInit | null>(null)
+  const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([])
 
   const localPlayer = playerId ? roomState?.playerState[playerId] : undefined
   const opponentId = roomState?.players.find((id) => id !== playerId)
@@ -96,6 +124,372 @@ function App() {
   }, [])
 
   useEffect(() => {
+    roomStateRef.current = roomState
+  }, [roomState])
+
+  useEffect(() => {
+    playerIdRef.current = playerId
+  }, [playerId])
+
+  useEffect(() => {
+    let cancelled = false
+
+    async function startCamera() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        cameraSettledRef.current = true
+        setCameraSettled(true)
+        setCameraStatus('Camera not supported.')
+        setVideoStatus('Video unavailable. Game still playable.')
+        return
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: true,
+        })
+
+        if (cancelled) {
+          stream.getTracks().forEach((track) => track.stop())
+          return
+        }
+
+        localStreamRef.current = stream
+        setLocalStream(stream)
+        setCameraStatus('Camera ready.')
+      } catch (error) {
+        console.warn('Unable to start local camera.', error)
+        setCameraStatus('Camera unavailable.')
+        setVideoStatus('Video unavailable. Game still playable.')
+      } finally {
+        if (!cancelled) {
+          cameraSettledRef.current = true
+          setCameraSettled(true)
+        }
+      }
+    }
+
+    void startCamera()
+
+    return () => {
+      cancelled = true
+      localStreamRef.current?.getTracks().forEach((track) => track.stop())
+      localStreamRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = localStream
+    }
+  }, [localStream])
+
+  useEffect(() => {
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = remoteStream
+    }
+  }, [remoteStream])
+
+  const closePeerConnection = useCallback((nextStatus?: string) => {
+    const peerConnection = peerConnectionRef.current
+
+    if (peerConnection) {
+      peerConnection.onicecandidate = null
+      peerConnection.ontrack = null
+      peerConnection.onconnectionstatechange = null
+      peerConnection.oniceconnectionstatechange = null
+      peerConnection.close()
+    }
+
+    peerConnectionRef.current = null
+    peerRoomRef.current = null
+    peerOpponentRef.current = null
+    offerStartedRef.current = false
+    pendingOfferRef.current = null
+    pendingIceCandidatesRef.current = []
+    remoteStreamRef.current?.getTracks().forEach((track) => track.stop())
+    remoteStreamRef.current = null
+    setRemoteStream(null)
+
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = null
+    }
+
+    if (nextStatus) {
+      setVideoStatus(nextStatus)
+    }
+  }, [])
+
+  const createPeerConnection = useCallback(() => {
+    if (typeof RTCPeerConnection === 'undefined') {
+      setVideoStatus('WebRTC unavailable. Game still playable.')
+      return null
+    }
+
+    const currentRoom = roomStateRef.current
+    const currentPlayerId = playerIdRef.current
+    const currentOpponentId = currentRoom?.players.find(
+      (id) => id !== currentPlayerId,
+    )
+
+    if (!currentRoom || !currentOpponentId) {
+      return null
+    }
+
+    const existingPeerConnection = peerConnectionRef.current
+    if (
+      existingPeerConnection &&
+      peerRoomRef.current === currentRoom.roomCode &&
+      peerOpponentRef.current === currentOpponentId
+    ) {
+      return existingPeerConnection
+    }
+
+    if (existingPeerConnection) {
+      closePeerConnection()
+    }
+
+    const peerConnection = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    })
+
+    peerConnectionRef.current = peerConnection
+    peerRoomRef.current = currentRoom.roomCode
+    peerOpponentRef.current = currentOpponentId
+
+    const stream = localStreamRef.current
+    if (stream) {
+      stream
+        .getTracks()
+        .forEach((track) => peerConnection.addTrack(track, stream))
+    } else {
+      peerConnection.addTransceiver('video', { direction: 'recvonly' })
+    }
+
+    peerConnection.onicecandidate = (event) => {
+      if (event.candidate) {
+        socketRef.current?.emit(
+          'webrtc-ice-candidate',
+          event.candidate.toJSON(),
+        )
+      }
+    }
+
+    peerConnection.ontrack = (event) => {
+      const [stream] = event.streams
+      if (!stream) {
+        return
+      }
+
+      remoteStreamRef.current = stream
+      setRemoteStream(stream)
+      setVideoStatus('Video connected.')
+    }
+
+    peerConnection.onconnectionstatechange = () => {
+      if (peerConnection.connectionState === 'connected') {
+        setVideoStatus('Video connected.')
+        return
+      }
+
+      if (peerConnection.connectionState === 'connecting') {
+        setVideoStatus('Connecting video...')
+        return
+      }
+
+      if (peerConnection.connectionState === 'disconnected') {
+        setVideoStatus('Video disconnected. Game still playable.')
+        return
+      }
+
+      if (peerConnection.connectionState === 'failed') {
+        setVideoStatus('Video connection failed. Game still playable.')
+      }
+    }
+
+    peerConnection.oniceconnectionstatechange = () => {
+      if (peerConnection.iceConnectionState === 'failed') {
+        setVideoStatus('Video connection failed. Game still playable.')
+      }
+    }
+
+    setVideoStatus('Connecting video...')
+    return peerConnection
+  }, [closePeerConnection])
+
+  const flushPendingIceCandidates = useCallback(
+    async (peerConnection: RTCPeerConnection) => {
+      const pendingCandidates = pendingIceCandidatesRef.current.splice(0)
+
+      for (const candidate of pendingCandidates) {
+        await peerConnection.addIceCandidate(new RTCIceCandidate(candidate))
+      }
+    },
+    [],
+  )
+
+  const processWebRtcOffer = useCallback(
+    async (description: RTCSessionDescriptionInit) => {
+      if (!cameraSettledRef.current) {
+        pendingOfferRef.current = description
+        setVideoStatus('Camera starting...')
+        return
+      }
+
+      try {
+        const peerConnection = createPeerConnection()
+        if (!peerConnection) {
+          return
+        }
+
+        await peerConnection.setRemoteDescription(description)
+        await flushPendingIceCandidates(peerConnection)
+
+        const answer = await peerConnection.createAnswer()
+        await peerConnection.setLocalDescription(answer)
+
+        if (peerConnection.localDescription) {
+          socketRef.current?.emit('webrtc-answer', {
+            sdp: peerConnection.localDescription.sdp,
+            type: peerConnection.localDescription.type,
+          })
+        }
+
+        setVideoStatus('Video answer sent.')
+      } catch (error) {
+        console.warn('Unable to answer WebRTC offer.', error)
+        setVideoStatus('Video connection failed. Game still playable.')
+      }
+    },
+    [createPeerConnection, flushPendingIceCandidates],
+  )
+
+  const processWebRtcAnswer = useCallback(
+    async (description: RTCSessionDescriptionInit) => {
+      const peerConnection = peerConnectionRef.current
+      if (!peerConnection || peerConnection.signalingState !== 'have-local-offer') {
+        return
+      }
+
+      try {
+        await peerConnection.setRemoteDescription(description)
+        await flushPendingIceCandidates(peerConnection)
+        setVideoStatus('Video answer received.')
+      } catch (error) {
+        console.warn('Unable to apply WebRTC answer.', error)
+        setVideoStatus('Video connection failed. Game still playable.')
+      }
+    },
+    [flushPendingIceCandidates],
+  )
+
+  const handleWebRtcIceCandidate = useCallback(
+    async (candidate: RTCIceCandidateInit) => {
+      const peerConnection = peerConnectionRef.current
+
+      if (!peerConnection || !peerConnection.remoteDescription) {
+        pendingIceCandidatesRef.current.push(candidate)
+        return
+      }
+
+      try {
+        await peerConnection.addIceCandidate(new RTCIceCandidate(candidate))
+      } catch (error) {
+        console.warn('Unable to add WebRTC ICE candidate.', error)
+        setVideoStatus('Video connection failed. Game still playable.')
+      }
+    },
+    [],
+  )
+
+  const beginVideoOffer = useCallback(async () => {
+    if (!cameraSettledRef.current || offerStartedRef.current) {
+      return
+    }
+
+    try {
+      const peerConnection = createPeerConnection()
+      if (!peerConnection || peerConnection.signalingState !== 'stable') {
+        return
+      }
+
+      offerStartedRef.current = true
+      const offer = await peerConnection.createOffer()
+      await peerConnection.setLocalDescription(offer)
+
+      if (peerConnection.localDescription) {
+        socketRef.current?.emit('webrtc-offer', {
+          sdp: peerConnection.localDescription.sdp,
+          type: peerConnection.localDescription.type,
+        })
+      }
+
+      setVideoStatus('Video offer sent.')
+    } catch (error) {
+      offerStartedRef.current = false
+      console.warn('Unable to start WebRTC offer.', error)
+      setVideoStatus('Video connection failed. Game still playable.')
+    }
+  }, [createPeerConnection])
+
+  useEffect(() => {
+    if (!cameraSettled || !pendingOfferRef.current) {
+      return
+    }
+
+    const pendingOffer = pendingOfferRef.current
+    pendingOfferRef.current = null
+    void processWebRtcOffer(pendingOffer)
+  }, [cameraSettled, processWebRtcOffer])
+
+  useEffect(() => {
+    if (!roomState) {
+      queueMicrotask(() => {
+        closePeerConnection('Join a room for video.')
+      })
+      return
+    }
+
+    if (!opponentId) {
+      queueMicrotask(() => {
+        closePeerConnection('Waiting for opponent video.')
+      })
+      return
+    }
+
+    if (!cameraSettled) {
+      queueMicrotask(() => {
+        setVideoStatus('Camera starting...')
+      })
+      return
+    }
+
+    if (roomState.players[0] === playerId) {
+      queueMicrotask(() => {
+        void beginVideoOffer()
+      })
+      return
+    }
+
+    queueMicrotask(() => {
+      createPeerConnection()
+      setVideoStatus((currentStatus) =>
+        currentStatus === 'Video connected.'
+          ? currentStatus
+          : 'Waiting for video offer.',
+      )
+    })
+  }, [
+    beginVideoOffer,
+    cameraSettled,
+    closePeerConnection,
+    createPeerConnection,
+    opponentId,
+    playerId,
+    roomState,
+  ])
+
+  useEffect(() => {
     const socket = io(serverUrl)
     socketRef.current = socket
 
@@ -122,11 +516,39 @@ function App() {
       addRecentEvent(event)
     })
 
+    socket.on(
+      'webrtc-offer',
+      ({ description }: WebRtcDescriptionPayload) => {
+        void processWebRtcOffer(description)
+      },
+    )
+
+    socket.on(
+      'webrtc-answer',
+      ({ description }: WebRtcDescriptionPayload) => {
+        void processWebRtcAnswer(description)
+      },
+    )
+
+    socket.on(
+      'webrtc-ice-candidate',
+      ({ candidate }: WebRtcCandidatePayload) => {
+        void handleWebRtcIceCandidate(candidate)
+      },
+    )
+
     return () => {
+      closePeerConnection()
       socket.disconnect()
       socketRef.current = null
     }
-  }, [addRecentEvent])
+  }, [
+    addRecentEvent,
+    closePeerConnection,
+    handleWebRtcIceCandidate,
+    processWebRtcAnswer,
+    processWebRtcOffer,
+  ])
 
   function applyRoomResponse(response: ServerResponse, successMessage: string) {
     if (!response.ok) {
@@ -221,7 +643,40 @@ function App() {
     })
   }
 
-  function renderPlayerPanel(label: string, state?: PlayerPublicState, id?: string) {
+  function renderVideoFrame(kind: VideoPanelKind) {
+    const isLocalVideo = kind === 'local'
+    const hasVideo = isLocalVideo ? Boolean(localStream) : Boolean(remoteStream)
+    const status = isLocalVideo ? cameraStatus : videoStatus
+
+    return (
+      <div
+        className={`video-frame ${isLocalVideo ? 'self' : ''} ${
+          hasVideo ? 'has-video' : ''
+        }`}
+      >
+        <video
+          ref={isLocalVideo ? localVideoRef : remoteVideoRef}
+          autoPlay
+          playsInline
+          muted={isLocalVideo}
+          aria-label={isLocalVideo ? 'Your webcam' : 'Opponent webcam'}
+          className={hasVideo ? undefined : 'video-hidden'}
+        />
+        {!hasVideo ? (
+          <div className="video-placeholder">{status}</div>
+        ) : (
+          <span className="video-status">{status}</span>
+        )}
+      </div>
+    )
+  }
+
+  function renderPlayerPanel(
+    label: string,
+    state: PlayerPublicState | undefined,
+    id: string | undefined,
+    videoKind: VideoPanelKind,
+  ) {
     const hp = state?.hp ?? startingHp
     const waiting = !state
 
@@ -236,6 +691,8 @@ function App() {
             {state?.shieldActive ? 'Shield Active' : 'No Shield'}
           </span>
         </div>
+
+        {renderVideoFrame(videoKind)}
 
         <div className="health-row">
           <div className="health-label">
@@ -313,8 +770,8 @@ function App() {
       </section>
 
       <section className="arena-grid" aria-label="Player status">
-        {renderPlayerPanel('You', localPlayer, playerId)}
-        {renderPlayerPanel('Opponent', opponent, opponentId)}
+        {renderPlayerPanel('You', localPlayer, playerId, 'local')}
+        {renderPlayerPanel('Opponent', opponent, opponentId, 'remote')}
       </section>
 
       <section className="combat-panel" aria-label="Combat status">
