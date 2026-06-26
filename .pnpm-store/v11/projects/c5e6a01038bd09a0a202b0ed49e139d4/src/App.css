@@ -339,6 +339,43 @@ button.secondary:hover {
   text-transform: uppercase;
 }
 
+.result-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  background: rgba(2, 6, 23, 0.78);
+  padding: 24px;
+}
+
+.result-modal {
+  width: min(420px, 100%);
+  display: grid;
+  gap: 16px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: #0f172a;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
+  padding: 24px;
+  text-align: center;
+}
+
+.result-modal h2 {
+  color: #f8fafc;
+  font-size: 2rem;
+}
+
+.result-modal p {
+  color: #cbd5e1;
+}
+
+.result-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
 @media (max-width: 820px) {
   .app-shell {
     width: min(100vw - 24px, 560px);
@@ -367,5 +404,9 @@ button.secondary:hover {
 
   .room-code input {
     width: auto;
+  }
+
+  .result-actions {
+    grid-template-columns: 1fr;
   }
 }

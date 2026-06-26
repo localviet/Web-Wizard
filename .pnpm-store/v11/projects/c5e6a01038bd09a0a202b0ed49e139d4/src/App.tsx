@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { io, type Socket } from 'socket.io-client'
+import MatchResultModal from './MatchResultModal'
 import './App.css'
 
 type SpellName = 'Fireball' | 'Shield' | 'Magic Bolt'
@@ -14,6 +15,8 @@ type RoomState = {
   roomCode: string
   players: string[]
   maxPlayers: number
+  winnerId: string | null
+  matchEndedAt: number | null
   playerState: Record<string, PlayerPublicState>
 }
 
@@ -62,6 +65,13 @@ function App() {
   const shieldActive = Boolean(localPlayer?.shieldActive)
   const shieldsRemaining = localPlayer?.shieldsRemaining ?? maxShieldBlocks
   const shieldDepleted = shieldsRemaining === 0 && !shieldActive
+  const matchResult =
+    roomState?.winnerId && roomState.matchEndedAt
+      ? roomState.winnerId === playerId
+        ? 'win'
+        : 'lose'
+      : null
+  const matchEnded = Boolean(matchResult)
 
   const spellStatuses: SpellStatus[] = [
     {
@@ -77,7 +87,7 @@ function App() {
     {
       name: 'Magic Bolt',
       state: 'Ready',
-      detail: 'Deals 10 damage and bypasses Shield.',
+      detail: 'Deals 5 damage and bypasses Shield.',
     },
   ]
 
@@ -132,12 +142,16 @@ function App() {
       response.roomCode &&
       response.players &&
       response.maxPlayers &&
+      response.winnerId !== undefined &&
+      response.matchEndedAt !== undefined &&
       response.playerState
     ) {
       setRoomState({
         roomCode: response.roomCode,
         players: response.players,
         maxPlayers: response.maxPlayers,
+        winnerId: response.winnerId,
+        matchEndedAt: response.matchEndedAt,
         playerState: response.playerState,
       })
     }
@@ -183,6 +197,27 @@ function App() {
       if (!response.ok) {
         setStatusMessage(response.error ?? 'Spell failed.')
       }
+    })
+  }
+
+  function rematch() {
+    socketRef.current?.emit('rematch', (response: ServerResponse) => {
+      if (!response.ok) {
+        setStatusMessage(response.error ?? 'Rematch failed.')
+      }
+    })
+  }
+
+  function leaveRoom() {
+    socketRef.current?.emit('leave-room', (response: ServerResponse) => {
+      if (!response.ok) {
+        setStatusMessage(response.error ?? 'Leave room failed.')
+        return
+      }
+
+      setRoomState(null)
+      setRecentEvents([])
+      setStatusMessage('Left the room.')
     })
   }
 
@@ -289,21 +324,21 @@ function App() {
             <button
               type="button"
               onClick={() => castSpell('Fireball')}
-              disabled={!inRoom}
+              disabled={!inRoom || matchEnded}
             >
               Fireball
             </button>
             <button
               type="button"
               onClick={() => castSpell('Shield')}
-              disabled={!inRoom || shieldDepleted}
+              disabled={!inRoom || shieldDepleted || matchEnded}
             >
               Shield
             </button>
             <button
               type="button"
               onClick={() => castSpell('Magic Bolt')}
-              disabled={!inRoom}
+              disabled={!inRoom || matchEnded}
             >
               Magic Bolt
             </button>
@@ -341,6 +376,15 @@ function App() {
           )}
         </aside>
       </section>
+
+      {matchResult && roomState?.matchEndedAt ? (
+        <MatchResultModal
+          result={matchResult}
+          matchEndedAt={roomState.matchEndedAt}
+          onLeave={leaveRoom}
+          onRematch={rematch}
+        />
+      ) : null}
     </main>
   )
 }
