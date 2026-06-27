@@ -67,6 +67,8 @@ type GestureSample = {
   createdAt: number
 }
 
+type FireballGestureState = 'idle' | 'charging' | 'ready' | 'cast' | 'cooldown'
+
 type HandHitbox = {
   left: number
   top: number
@@ -89,6 +91,14 @@ const maxShieldBlocks = 3
 const startingHp = 100
 const gestureCooldownMs = 1000
 const gestureSampleWindowMs = 420
+const FIREBALL_CIRCLE_SAMPLE_WINDOW_MS = 1400
+const FIREBALL_MIN_CIRCLE_DURATION_MS = 520
+const FIREBALL_RELEASE_SAMPLE_WINDOW_MS = 640
+const FIREBALL_CHARGE_MS = 2500
+const FIREBALL_RELEASE_WINDOW_MS = 1500
+const FIREBALL_INTERRUPTION_GRACE_MS = 500
+const FIREBALL_CAST_FLASH_MS = 320
+const FIREBALL_COOLDOWN_MS = 3000
 const palmCenterLandmarks = [0, 5, 9, 13, 17]
 const mediaPipeHandsScriptId = 'mediapipe-hands-script'
 let mediaPipeHandsScriptPromise: Promise<MediaPipeHandsConstructor> | null = null
@@ -123,6 +133,159 @@ function getHandHitbox(landmarks: NormalizedLandmarkList): HandHitbox {
     width: right - left,
     height: bottom - top,
   }
+}
+
+function getHandHitboxCenter(handBox: HandHitbox) {
+  return {
+    x: handBox.left + handBox.width / 2,
+    y: handBox.top + handBox.height / 2,
+  }
+}
+
+function getSampleDistance(a: GestureSample, b: GestureSample) {
+  return Math.hypot(a.x - b.x, a.y - b.y)
+}
+
+function getNormalizedAngleDelta(delta: number) {
+  if (delta > Math.PI) {
+    return delta - Math.PI * 2
+  }
+
+  if (delta < -Math.PI) {
+    return delta + Math.PI * 2
+  }
+
+  return delta
+}
+
+function isRoughFireballCircle(samples: GestureSample[]) {
+  if (samples.length < 10) {
+    return false
+  }
+
+  const firstSample = samples[0]
+  const lastSample = samples[samples.length - 1]
+  const elapsed = lastSample.createdAt - firstSample.createdAt
+
+  if (elapsed < FIREBALL_MIN_CIRCLE_DURATION_MS) {
+    return false
+  }
+
+  let minX = firstSample.x
+  let maxX = firstSample.x
+  let minY = firstSample.y
+  let maxY = firstSample.y
+  let pathLength = 0
+  let totalX = 0
+  let totalY = 0
+
+  samples.forEach((sample, index) => {
+    minX = Math.min(minX, sample.x)
+    maxX = Math.max(maxX, sample.x)
+    minY = Math.min(minY, sample.y)
+    maxY = Math.max(maxY, sample.y)
+    totalX += sample.x
+    totalY += sample.y
+
+    if (index > 0) {
+      pathLength += getSampleDistance(samples[index - 1], sample)
+    }
+  })
+
+  const width = maxX - minX
+  const height = maxY - minY
+
+  if (width < 0.1 || height < 0.1 || pathLength < 0.34) {
+    return false
+  }
+
+  const axisRatio = width / height
+
+  if (axisRatio < 0.45 || axisRatio > 2.25) {
+    return false
+  }
+
+  const directDistance = getSampleDistance(firstSample, lastSample)
+
+  if (directDistance > pathLength * 0.62) {
+    return false
+  }
+
+  const center = {
+    x: totalX / samples.length,
+    y: totalY / samples.length,
+  }
+  let previousAngle: number | null = null
+  let signedAngle = 0
+  let totalAngle = 0
+  let radiusTotal = 0
+
+  samples.forEach((sample) => {
+    const radius = Math.hypot(sample.x - center.x, sample.y - center.y)
+    radiusTotal += radius
+
+    if (radius < 0.025) {
+      return
+    }
+
+    const angle = Math.atan2(sample.y - center.y, sample.x - center.x)
+
+    if (previousAngle !== null) {
+      const delta = getNormalizedAngleDelta(angle - previousAngle)
+
+      if (Math.abs(delta) > 0.03) {
+        signedAngle += delta
+        totalAngle += Math.abs(delta)
+      }
+    }
+
+    previousAngle = angle
+  })
+
+  const averageRadius = radiusTotal / samples.length
+
+  if (averageRadius < 0.045) {
+    return false
+  }
+
+  if (Math.abs(signedAngle) < Math.PI * 1.35 || totalAngle < Math.PI * 1.55) {
+    return false
+  }
+
+  return Math.abs(signedAngle) / totalAngle >= 0.58
+}
+
+function isFireballReleaseSlide(samples: GestureSample[]) {
+  if (samples.length < 4) {
+    return false
+  }
+
+  const firstSample = samples[0]
+  const lastSample = samples[samples.length - 1]
+  const elapsed = lastSample.createdAt - firstSample.createdAt
+
+  if (elapsed < 100) {
+    return false
+  }
+
+  const dx = lastSample.x - firstSample.x
+  const dy = lastSample.y - firstSample.y
+  const upwardSpeed = -dy / elapsed
+
+  return (
+    dy <= -0.14 &&
+    Math.abs(dy) > Math.abs(dx) * 1.2 &&
+    upwardSpeed >= 0.00045
+  )
+}
+
+function isFireballGestureLocked(state: FireballGestureState) {
+  return (
+    state === 'charging' ||
+    state === 'ready' ||
+    state === 'cast' ||
+    state === 'cooldown'
+  )
 }
 
 function getMediaPipeAssetUrl(file: string) {
@@ -189,6 +352,9 @@ function App() {
   const [visualEffects, setVisualEffects] = useState<SpellVisualEffect[]>([])
   const [showHandHitbox, setShowHandHitbox] = useState(false)
   const [handHitbox, setHandHitbox] = useState<HandHitbox | null>(null)
+  const [fireballGestureState, setFireballGestureState] =
+    useState<FireballGestureState>('idle')
+  const [fireballChargeProgress, setFireballChargeProgress] = useState(0)
   const socketRef = useRef<Socket | null>(null)
   const localVideoRef = useRef<HTMLVideoElement | null>(null)
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null)
@@ -210,6 +376,17 @@ function App() {
   const gestureCooldownUntilRef = useRef(0)
   const gestureStatusRef = useRef(gestureStatus)
   const castSpellRef = useRef<(spell: SpellName) => void>(() => undefined)
+  const fireballGestureStateRef = useRef<FireballGestureState>('idle')
+  const fireballSamplesRef = useRef<GestureSample[]>([])
+  const fireballChargeStartedAtRef = useRef(0)
+  const fireballReadyStartedAtRef = useRef(0)
+  const fireballLastSeenAtRef = useRef(0)
+  const fireballMissingStartedAtRef = useRef(0)
+  const fireballChargeProgressRef = useRef(0)
+  const fireballChargeTimerRef = useRef<number | null>(null)
+  const fireballReadyTimerRef = useRef<number | null>(null)
+  const fireballCastTimerRef = useRef<number | null>(null)
+  const fireballCooldownTimerRef = useRef<number | null>(null)
   const visualEffectTimersRef = useRef<number[]>([])
   const showHandHitboxRef = useRef(showHandHitbox)
 
@@ -248,6 +425,16 @@ function App() {
       detail: 'Deals 5 damage and bypasses Shield.',
     },
   ]
+  const fireballGestureLabel =
+    fireballGestureState === 'charging'
+      ? `Fireball charging: ${fireballChargeProgress}% - other gestures locked`
+      : fireballGestureState === 'ready'
+        ? 'Fireball ready - slide up to cast'
+        : fireballGestureState === 'cast'
+          ? 'Fireball cast - other gestures locked'
+          : fireballGestureState === 'cooldown'
+            ? 'Fireball cooldown - other gestures locked'
+            : 'Fireball idle'
 
   const addRecentEvent = useCallback((event: SpellEvent) => {
     setRecentEvents((currentEvents) => [event, ...currentEvents].slice(0, 8))
@@ -354,6 +541,192 @@ function App() {
     }
   }, [])
 
+  const updateFireballGestureState = useCallback(
+    (nextState: FireballGestureState) => {
+      fireballGestureStateRef.current = nextState
+      setFireballGestureState((currentState) =>
+        currentState === nextState ? currentState : nextState,
+      )
+    },
+    [],
+  )
+
+  const updateFireballChargeProgress = useCallback((nextProgress: number) => {
+    const boundedProgress = Math.max(0, Math.min(100, Math.round(nextProgress)))
+
+    if (fireballChargeProgressRef.current !== boundedProgress) {
+      fireballChargeProgressRef.current = boundedProgress
+      setFireballChargeProgress(boundedProgress)
+    }
+  }, [])
+
+  const clearFireballChargeTimer = useCallback(() => {
+    if (fireballChargeTimerRef.current !== null) {
+      window.clearTimeout(fireballChargeTimerRef.current)
+      fireballChargeTimerRef.current = null
+    }
+  }, [])
+
+  const clearFireballReadyTimer = useCallback(() => {
+    if (fireballReadyTimerRef.current !== null) {
+      window.clearTimeout(fireballReadyTimerRef.current)
+      fireballReadyTimerRef.current = null
+    }
+  }, [])
+
+  const clearFireballCastTimers = useCallback(() => {
+    if (fireballCastTimerRef.current !== null) {
+      window.clearTimeout(fireballCastTimerRef.current)
+      fireballCastTimerRef.current = null
+    }
+
+    if (fireballCooldownTimerRef.current !== null) {
+      window.clearTimeout(fireballCooldownTimerRef.current)
+      fireballCooldownTimerRef.current = null
+    }
+  }, [])
+
+  const resetFireballGestureTracking = useCallback(() => {
+    fireballChargeStartedAtRef.current = 0
+    fireballReadyStartedAtRef.current = 0
+    fireballLastSeenAtRef.current = 0
+    fireballMissingStartedAtRef.current = 0
+    fireballSamplesRef.current = []
+    updateFireballChargeProgress(0)
+  }, [updateFireballChargeProgress])
+
+  const cancelFireballCharge = useCallback(
+    (status?: string) => {
+      clearFireballChargeTimer()
+      clearFireballReadyTimer()
+      resetFireballGestureTracking()
+      updateFireballGestureState('idle')
+
+      if (status) {
+        updateGestureStatus(status)
+      }
+    },
+    [
+      clearFireballChargeTimer,
+      clearFireballReadyTimer,
+      resetFireballGestureTracking,
+      updateFireballGestureState,
+      updateGestureStatus,
+    ],
+  )
+
+  const beginFireballReady = useCallback(() => {
+    clearFireballChargeTimer()
+    clearFireballReadyTimer()
+    fireballReadyStartedAtRef.current = performance.now()
+    fireballMissingStartedAtRef.current = 0
+    fireballSamplesRef.current = []
+    updateFireballChargeProgress(100)
+    updateFireballGestureState('ready')
+    updateGestureStatus('Fireball ready - slide up to cast.')
+
+    fireballReadyTimerRef.current = window.setTimeout(() => {
+      if (fireballGestureStateRef.current !== 'ready') {
+        return
+      }
+
+      resetFireballGestureTracking()
+      updateFireballGestureState('idle')
+      updateGestureStatus('Fireball ready window expired.')
+    }, FIREBALL_RELEASE_WINDOW_MS)
+  }, [
+    clearFireballChargeTimer,
+    clearFireballReadyTimer,
+    resetFireballGestureTracking,
+    updateFireballChargeProgress,
+    updateFireballGestureState,
+    updateGestureStatus,
+  ])
+
+  const beginFireballCharging = useCallback(
+    (sample: GestureSample) => {
+      clearFireballChargeTimer()
+      clearFireballReadyTimer()
+      clearFireballCastTimers()
+      fireballChargeStartedAtRef.current = sample.createdAt
+      fireballReadyStartedAtRef.current = 0
+      fireballLastSeenAtRef.current = sample.createdAt
+      fireballMissingStartedAtRef.current = 0
+      fireballSamplesRef.current = [sample]
+      updateFireballChargeProgress(0)
+      updateFireballGestureState('charging')
+      updateGestureStatus('Fireball charging: 0% - other gestures locked.')
+
+      fireballChargeTimerRef.current = window.setTimeout(() => {
+        if (fireballGestureStateRef.current !== 'charging') {
+          return
+        }
+
+        if (
+          performance.now() - fireballLastSeenAtRef.current >
+          FIREBALL_INTERRUPTION_GRACE_MS
+        ) {
+          resetFireballGestureTracking()
+          updateFireballGestureState('idle')
+          updateGestureStatus('Fireball charge interrupted.')
+          return
+        }
+
+        beginFireballReady()
+      }, FIREBALL_CHARGE_MS)
+    },
+    [
+      beginFireballReady,
+      clearFireballCastTimers,
+      clearFireballChargeTimer,
+      clearFireballReadyTimer,
+      resetFireballGestureTracking,
+      updateFireballChargeProgress,
+      updateFireballGestureState,
+      updateGestureStatus,
+    ],
+  )
+
+  const beginFireballCooldown = useCallback(
+    () => {
+      clearFireballChargeTimer()
+      clearFireballReadyTimer()
+      clearFireballCastTimers()
+      resetFireballGestureTracking()
+      updateFireballGestureState('cast')
+
+      fireballCastTimerRef.current = window.setTimeout(() => {
+        if (fireballGestureStateRef.current === 'cast') {
+          updateFireballGestureState('cooldown')
+          updateGestureStatus('Fireball cooldown - other gestures locked.')
+
+          fireballCooldownTimerRef.current = window.setTimeout(() => {
+            if (fireballGestureStateRef.current === 'cooldown') {
+              resetFireballGestureTracking()
+              updateFireballGestureState('idle')
+            }
+          }, FIREBALL_COOLDOWN_MS)
+        }
+      }, FIREBALL_CAST_FLASH_MS)
+    },
+    [
+      clearFireballCastTimers,
+      clearFireballChargeTimer,
+      clearFireballReadyTimer,
+      resetFireballGestureTracking,
+      updateFireballGestureState,
+      updateGestureStatus,
+    ],
+  )
+
+  useEffect(() => {
+    return () => {
+      clearFireballChargeTimer()
+      clearFireballReadyTimer()
+      clearFireballCastTimers()
+    }
+  }, [clearFireballCastTimers, clearFireballChargeTimer, clearFireballReadyTimer])
+
   const toggleHandHitbox = useCallback(
     (checked: boolean) => {
       showHandHitboxRef.current = checked
@@ -371,18 +744,18 @@ function App() {
       const now = performance.now()
 
       if (now < gestureCooldownUntilRef.current) {
-        return
+        return false
       }
 
       const currentRoom = roomStateRef.current
       if (!currentRoom) {
         updateGestureStatus(`${gestureLabel} detected. Join a room to cast.`)
-        return
+        return false
       }
 
       if (currentRoom.winnerId) {
         updateGestureStatus(`${gestureLabel} detected. Match is over.`)
-        return
+        return false
       }
 
       if (spell === 'Shield') {
@@ -394,7 +767,7 @@ function App() {
 
         if (noShieldCharges) {
           updateGestureStatus('Downward swipe detected. Shield depleted.')
-          return
+          return false
         }
       }
 
@@ -402,6 +775,7 @@ function App() {
       gestureSamplesRef.current = []
       updateGestureStatus(`${gestureLabel} -> ${spell}`)
       castSpellRef.current(spell)
+      return true
     },
     [updateGestureStatus],
   )
@@ -409,19 +783,127 @@ function App() {
   const processGestureResults = useCallback(
     (results: Results) => {
       const landmarks = results.multiHandLandmarks[0]
+      const now = performance.now()
 
       if (!landmarks) {
         gestureSamplesRef.current = []
         setHandHitbox(null)
+
+        if (
+          fireballGestureStateRef.current === 'charging' ||
+          fireballGestureStateRef.current === 'ready'
+        ) {
+          if (fireballMissingStartedAtRef.current === 0) {
+            fireballMissingStartedAtRef.current = now
+          }
+
+          if (
+            now - fireballMissingStartedAtRef.current >=
+            FIREBALL_INTERRUPTION_GRACE_MS
+          ) {
+            cancelFireballCharge('Fireball charge interrupted.')
+            return
+          }
+
+          updateGestureStatus(
+            fireballGestureStateRef.current === 'ready'
+              ? 'Fireball ready - slide up to cast.'
+              : `Fireball charging: ${fireballChargeProgressRef.current}% - other gestures locked.`,
+          )
+          return
+        }
+
+        fireballSamplesRef.current = []
         updateGestureStatus('No hand detected.')
         return
       }
 
+      const handBox = getHandHitbox(landmarks)
+
       if (showHandHitboxRef.current) {
-        setHandHitbox(getHandHitbox(landmarks))
+        setHandHitbox(handBox)
       }
 
-      const now = performance.now()
+      const fireballCenter = getHandHitboxCenter(handBox)
+      const fireballSample = { ...fireballCenter, createdAt: now }
+      fireballLastSeenAtRef.current = now
+      fireballMissingStartedAtRef.current = 0
+
+      if (fireballGestureStateRef.current === 'charging') {
+        const chargeElapsed = now - fireballChargeStartedAtRef.current
+        const chargeProgress = (chargeElapsed / FIREBALL_CHARGE_MS) * 100
+        const roundedProgress = Math.min(100, Math.round(chargeProgress))
+
+        fireballSamplesRef.current = [fireballSample]
+        updateFireballChargeProgress(roundedProgress)
+        updateGestureStatus(
+          `Fireball charging: ${roundedProgress}% - other gestures locked.`,
+        )
+
+        if (chargeElapsed >= FIREBALL_CHARGE_MS) {
+          beginFireballReady()
+          return
+        }
+
+        return
+      }
+
+      if (fireballGestureStateRef.current === 'ready') {
+        if (now - fireballReadyStartedAtRef.current > FIREBALL_RELEASE_WINDOW_MS) {
+          cancelFireballCharge('Fireball ready window expired.')
+          return
+        }
+
+        const fireballSamples = [
+          ...fireballSamplesRef.current.filter(
+            (sample) => now - sample.createdAt <= FIREBALL_RELEASE_SAMPLE_WINDOW_MS,
+          ),
+          fireballSample,
+        ]
+
+        fireballSamplesRef.current = fireballSamples
+        updateGestureStatus('Fireball ready - slide up to cast.')
+
+        if (isFireballReleaseSlide(fireballSamples)) {
+          const didCast = castGestureSpell('Fireball', 'Fireball release')
+
+          if (didCast) {
+            beginFireballCooldown()
+          } else {
+            cancelFireballCharge()
+          }
+        }
+
+        return
+      }
+
+      if (fireballGestureStateRef.current === 'idle') {
+        const fireballSamples = [
+          ...fireballSamplesRef.current.filter(
+            (sample) => now - sample.createdAt <= FIREBALL_CIRCLE_SAMPLE_WINDOW_MS,
+          ),
+          fireballSample,
+        ]
+
+        fireballSamplesRef.current = fireballSamples
+
+        if (isRoughFireballCircle(fireballSamples)) {
+          beginFireballCharging(fireballSample)
+          return
+        }
+      } else {
+        fireballSamplesRef.current = []
+      }
+
+      const isFireballGestureLockActive = isFireballGestureLocked(
+        fireballGestureStateRef.current,
+      )
+
+      if (isFireballGestureLockActive) {
+        gestureSamplesRef.current = []
+        return
+      }
+
       const center = getPalmCenter(landmarks)
       const samples = [
         ...gestureSamplesRef.current.filter(
@@ -449,27 +931,44 @@ function App() {
       const dy = center.y - firstSample.y
       const horizontalSpeed = Math.abs(dx) / elapsed
       const downwardSpeed = dy / elapsed
+      const pathLength = samples.reduce(
+        (totalDistance, sample, index) =>
+          index === 0
+            ? totalDistance
+            : totalDistance + getSampleDistance(samples[index - 1], sample),
+        0,
+      )
+      const directDistance = getSampleDistance(firstSample, samples[samples.length - 1])
+      const pathIsStraight = pathLength > 0 && directDistance / pathLength >= 0.82
 
       if (
-        Math.abs(dx) >= 0.18 &&
-        Math.abs(dx) > Math.abs(dy) * 1.45 &&
-        horizontalSpeed >= 0.00055
+        pathIsStraight &&
+        Math.abs(dx) >= 0.22 &&
+        Math.abs(dx) > Math.abs(dy) * 1.8 &&
+        horizontalSpeed >= 0.00075
       ) {
         castGestureSpell('Magic Bolt', 'Horizontal swipe')
         return
       }
 
       if (
-        dy >= 0.16 &&
-        dy > Math.abs(dx) * 1.3 &&
-        downwardSpeed >= 0.00048
+        pathIsStraight &&
+        dy >= 0.2 &&
+        dy > Math.abs(dx) * 1.8 &&
+        downwardSpeed >= 0.00065
       ) {
         castGestureSpell('Shield', 'Downward swipe')
       }
-
-      // TODO: Add a deliberate circle gesture for Fireball once swipes feel stable.
     },
-    [castGestureSpell, updateGestureStatus],
+    [
+      beginFireballCharging,
+      beginFireballCooldown,
+      beginFireballReady,
+      cancelFireballCharge,
+      castGestureSpell,
+      updateFireballChargeProgress,
+      updateGestureStatus,
+    ],
   )
 
   useEffect(() => {
@@ -553,6 +1052,7 @@ function App() {
 
       handsRef.current = null
       gestureSamplesRef.current = []
+      fireballSamplesRef.current = []
       gestureBusyRef.current = false
       void hands?.close()
     }
@@ -1254,6 +1754,14 @@ function App() {
           <div className="gesture-debug" aria-live="polite">
             <span>Gesture</span>
             <strong>{gestureStatus}</strong>
+          </div>
+
+          <div
+            className={`fireball-gesture-status ${fireballGestureState}`}
+            aria-live="polite"
+          >
+            <span className="fireball-gesture-dot" aria-hidden="true" />
+            <strong>{fireballGestureLabel}</strong>
           </div>
 
           <div className="spell-list">

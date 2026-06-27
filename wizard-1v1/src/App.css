@@ -477,6 +477,82 @@ button.secondary:hover {
   text-align: right;
 }
 
+.fireball-gesture-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #263449;
+  border-radius: 8px;
+  background: #020617;
+  color: #cbd5e1;
+  font-size: 0.82rem;
+  font-weight: 900;
+  padding: 9px 12px;
+}
+
+.fireball-gesture-status strong {
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.fireball-gesture-dot {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #64748b;
+  box-shadow: 0 0 10px rgba(100, 116, 139, 0.5);
+}
+
+.fireball-gesture-status.charging {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(127, 29, 29, 0.2);
+  color: #fee2e2;
+}
+
+.fireball-gesture-status.charging .fireball-gesture-dot {
+  background: #fb923c;
+  box-shadow:
+    0 0 0 4px rgba(251, 146, 60, 0.16),
+    0 0 16px rgba(251, 146, 60, 0.78);
+  animation: fireball-charge-pulse 0.8s ease-in-out infinite;
+}
+
+.fireball-gesture-status.cast {
+  border-color: rgba(250, 204, 21, 0.58);
+  color: #fef3c7;
+}
+
+.fireball-gesture-status.cast .fireball-gesture-dot {
+  background: #facc15;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.78);
+}
+
+.fireball-gesture-status.ready {
+  border-color: rgba(34, 197, 94, 0.55);
+  color: #dcfce7;
+}
+
+.fireball-gesture-status.ready .fireball-gesture-dot {
+  background: #22c55e;
+  box-shadow: 0 0 16px rgba(34, 197, 94, 0.72);
+}
+
+.fireball-gesture-status.cooldown {
+  color: #94a3b8;
+}
+
+@keyframes fireball-charge-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+
+  50% {
+    transform: scale(1.45);
+  }
+}
+
 .spell-list,
 .event-log ul {
   display: grid;
