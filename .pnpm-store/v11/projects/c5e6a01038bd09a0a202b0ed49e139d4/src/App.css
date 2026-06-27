@@ -146,8 +146,10 @@ button.secondary:hover {
 }
 
 .player-panel {
+  position: relative;
   display: grid;
   gap: 20px;
+  overflow: hidden;
   min-height: 230px;
   padding: 20px;
 }
@@ -181,6 +183,42 @@ button.secondary:hover {
   transform: scaleX(-1);
 }
 
+.hand-hitbox {
+  position: absolute;
+  z-index: 2;
+  border: 2px solid #f8fafc;
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px rgba(250, 204, 21, 0.95),
+    0 0 18px rgba(250, 204, 21, 0.78),
+    inset 0 0 18px rgba(255, 255, 255, 0.16);
+}
+
+.hand-hitbox::before,
+.hand-hitbox::after {
+  position: absolute;
+  border-radius: 999px;
+  background: #fef08a;
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.9);
+  content: '';
+}
+
+.hand-hitbox::before {
+  top: 50%;
+  left: -8px;
+  width: calc(100% + 16px);
+  height: 1px;
+  transform: translateY(-50%);
+}
+
+.hand-hitbox::after {
+  top: -8px;
+  left: 50%;
+  width: 1px;
+  height: calc(100% + 16px);
+  transform: translateX(-50%);
+}
+
 .video-hidden {
   visibility: hidden;
 }
@@ -201,6 +239,7 @@ button.secondary:hover {
 
 .video-status {
   position: absolute;
+  z-index: 4;
   bottom: 8px;
   left: 8px;
   max-width: calc(100% - 16px);
@@ -295,6 +334,83 @@ button.secondary:hover {
   background: #020617;
 }
 
+.hand-hitbox-toggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #263449;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #cbd5e1;
+  cursor: pointer;
+  font-size: 0.84rem;
+  font-weight: 800;
+  padding: 10px 12px;
+}
+
+.hand-hitbox-toggle input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hand-hitbox-toggle > span:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.hitbox-switch-track {
+  position: relative;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 24px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  background: #020617;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.hitbox-switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #64748b;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+  transition:
+    background 0.18s ease,
+    transform 0.18s ease;
+}
+
+.hand-hitbox-toggle input:checked + .hitbox-switch-track {
+  border-color: #facc15;
+  background: rgba(250, 204, 21, 0.18);
+}
+
+.hand-hitbox-toggle input:checked + .hitbox-switch-track .hitbox-switch-thumb {
+  background: #fef08a;
+  transform: translateX(18px);
+}
+
+.hand-hitbox-toggle input:focus-visible + .hitbox-switch-track {
+  outline: 3px solid rgba(250, 204, 21, 0.24);
+  outline-offset: 2px;
+}
+
+.hand-hitbox-toggle strong {
+  flex: 0 0 32px;
+  color: #fef08a;
+  font-size: 0.76rem;
+  text-align: right;
+}
+
 .combat-panel {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -331,6 +447,34 @@ button.secondary:hover {
 
 .spell-actions button {
   flex: 1 1 120px;
+}
+
+.gesture-debug {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid #263449;
+  border-radius: 8px;
+  background: #020617;
+  color: #94a3b8;
+  padding: 10px 12px;
+}
+
+.gesture-debug span {
+  flex: 0 0 auto;
+  color: #38bdf8;
+  font-size: 0.76rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.gesture-debug strong {
+  min-width: 0;
+  color: #dbeafe;
+  font-size: 0.88rem;
+  line-height: 1.35;
+  text-align: right;
 }
 
 .spell-list,
@@ -457,6 +601,15 @@ button.secondary:hover {
 
   .room-code input {
     width: auto;
+  }
+
+  .gesture-debug {
+    align-items: start;
+    flex-direction: column;
+  }
+
+  .gesture-debug strong {
+    text-align: left;
   }
 
   .result-actions {
